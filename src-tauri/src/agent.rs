@@ -999,7 +999,10 @@ mod tests {
         let older_cli = json!({ "total_cost_usd": 0.96 });
         assert!((turn_cost(&older_cli, 0.75) - 0.21).abs() < 1e-9);
         assert!((turn_cost(&older_cli, 0.0) - 0.96).abs() < 1e-9);
-        assert_eq!(turn_cost(&json!({ "model_usage_since_last_result": {} }), 0.5), 0.0);
+        assert_eq!(
+            turn_cost(&json!({ "model_usage_since_last_result": {} }), 0.5),
+            0.0
+        );
     }
 
     fn idle_proc() -> AgentProc {
