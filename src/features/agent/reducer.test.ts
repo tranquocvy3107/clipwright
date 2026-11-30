@@ -46,6 +46,18 @@ describe("agent reducer", () => {
     expect(result?.kind === "result" && ruleForDenial(result.denials[0])).toBe("Bash(magick *)");
   });
 
+  it("shows the cost of each turn, not the process total", () => {
+    let s = reduce(emptyThread(), {
+      type: "result",
+      subtype: "success",
+      total_cost_usd: 0.96,
+      model_usage_since_last_result: { opus: { costUSD: 0.15 }, haiku: { costUSD: 0.05 } },
+    });
+    expect(s.items.at(-1)).toMatchObject({ kind: "result", costUsd: 0.2 });
+    s = reduce(s, { type: "result", subtype: "success", total_cost_usd: 1.2, clipwright_cost_usd: 0.24 });
+    expect(s.items.at(-1)).toMatchObject({ kind: "result", costUsd: 0.24 });
+  });
+
   it("ignores subagent traffic and reports abnormal exits", () => {
     let s = reduce(emptyThread(), { type: "assistant", parent_tool_use_id: "task1", message: { id: "sub", content: [{ type: "text", text: "inner" }] } });
     expect(s.items).toHaveLength(0);

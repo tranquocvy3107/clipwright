@@ -87,6 +87,17 @@ function flattenToolResult(content: unknown): { text: string; images: number } {
   return { text: parts.join("\n"), images };
 }
 
+/** Cost of one turn. Claude Code's `total_cost_usd` is cumulative for the whole process. */
+function turnCost(ev: Json): number | undefined {
+  const own = asNum(ev.clipwright_cost_usd);
+  if (own !== undefined) return own;
+  const since = ev.model_usage_since_last_result;
+  if (since && typeof since === "object" && !Array.isArray(since)) {
+    return Object.values(since).reduce<number>((sum, m) => sum + (asNum(asObj(m).costUSD) ?? 0), 0);
+  }
+  return asNum(ev.total_cost_usd);
+}
+
 function parseInput(text: string): Record<string, unknown> | undefined {
   if (!text.trim()) return undefined;
   try {
@@ -261,7 +272,7 @@ export function reduce(state: ThreadView, rawEvent: unknown): ThreadView {
         ok: !isError,
         subtype: asStr(ev.subtype) ?? "success",
         text: isError ? (asStr(ev.result) ?? errors.join("\n")) : undefined,
-        costUsd: asNum(ev.total_cost_usd),
+        costUsd: turnCost(ev),
         durationMs: asNum(ev.duration_ms),
         turns: asNum(ev.num_turns),
         denials: asArr(ev.permission_denials).map((d) => {

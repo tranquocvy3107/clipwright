@@ -133,6 +133,8 @@ struct AgentProc {
     pid: u32,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     busy: AtomicBool,
+    /// `total_cost_usd` of this process's previous `result` (Claude Code reports it cumulatively).
+    last_total_cost: Mutex<f64>,
 }
 
 #[derive(Default)]
@@ -502,6 +504,7 @@ async fn spawn(
         pid,
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
         busy: AtomicBool::new(false),
+        last_total_cost: Mutex::new(0.0),
     });
     state.agents.insert(&meta.id, proc.clone());
 
@@ -560,12 +563,32 @@ async fn spawn(
     Ok(proc)
 }
 
+/// Cost of the turn a `result` event closes. Claude Code reports `total_cost_usd` cumulatively
+/// for the whole process, so prefer its per-turn breakdown and otherwise take the difference
+/// from the previous result of the same process.
+fn turn_cost(event: &Value, previous_total: f64) -> f64 {
+    if let Some(since) = event
+        .get("model_usage_since_last_result")
+        .and_then(Value::as_object)
+    {
+        return since
+            .values()
+            .filter_map(|m| m.get("costUSD").and_then(Value::as_f64))
+            .sum();
+    }
+    let total = event
+        .get("total_cost_usd")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    (total - previous_total).max(0.0)
+}
+
 fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, line: &str) {
     let line = line.trim();
     if line.is_empty() {
         return;
     }
-    let Ok(event) = serde_json::from_str::<Value>(line) else {
+    let Ok(mut event) = serde_json::from_str::<Value>(line) else {
         emit(
             app,
             thread_id,
@@ -573,8 +596,12 @@ fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, 
         );
         return;
     };
-    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
-    match kind {
+    let kind = event
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    match kind.as_str() {
         "system" if event.get("subtype").and_then(Value::as_str) == Some("init") => {
             let session = event
                 .get("session_id")
@@ -593,10 +620,20 @@ fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, 
         }
         "result" => {
             proc.busy.store(false, Ordering::SeqCst);
-            let cost = event
+            let total = event
                 .get("total_cost_usd")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0);
+            let cost = {
+                let mut last = proc.last_total_cost.lock();
+                let cost = turn_cost(&event, *last);
+                *last = total;
+                cost
+            };
+            // The UI shows this per-turn figure instead of the cumulative total.
+            if let Some(obj) = event.as_object_mut() {
+                obj.insert("clipwright_cost_usd".into(), json!(cost));
+            }
             let is_error = event
                 .get("is_error")
                 .and_then(Value::as_bool)
@@ -894,6 +931,20 @@ mod tests {
         assert!(rules.contains(&"Bash(magick *)".to_string()));
         assert!(rules.contains(&"mcp__effectcraft".to_string()));
         assert_eq!(rules.iter().filter(|r| r.as_str() == "Read").count(), 1);
+    }
+
+    #[test]
+    fn turn_cost_is_per_turn_not_cumulative() {
+        // Second result of one process: totals are cumulative, the breakdown is per turn.
+        let second = json!({
+            "total_cost_usd": 0.96,
+            "model_usage_since_last_result": { "opus": { "costUSD": 0.15 }, "haiku": { "costUSD": 0.05 } }
+        });
+        assert!((turn_cost(&second, 0.75) - 0.2).abs() < 1e-9);
+        let older_cli = json!({ "total_cost_usd": 0.96 });
+        assert!((turn_cost(&older_cli, 0.75) - 0.21).abs() < 1e-9);
+        assert!((turn_cost(&older_cli, 0.0) - 0.96).abs() < 1e-9);
+        assert_eq!(turn_cost(&json!({ "model_usage_since_last_result": {} }), 0.5), 0.0);
     }
 
     #[test]

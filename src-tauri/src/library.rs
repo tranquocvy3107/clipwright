@@ -170,6 +170,31 @@ fn new_item_dir(root: &Path, title: &str) -> AppResult<(String, PathBuf)> {
     Ok((id, dir))
 }
 
+/// Removes a new item folder when an import fails part-way, so no empty or half-filled
+/// folder (which the library list cannot show) is left behind. Call `keep` on success.
+struct ImportGuard<'a> {
+    dir: &'a Path,
+    keep: bool,
+}
+
+impl<'a> ImportGuard<'a> {
+    fn new(dir: &'a Path) -> Self {
+        Self { dir, keep: false }
+    }
+
+    fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for ImportGuard<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            let _ = std::fs::remove_dir_all(self.dir);
+        }
+    }
+}
+
 pub async fn import_file(state: &AppState, root: &Path, src: &Path) -> AppResult<LibraryEntry> {
     let ext = util::ext_of(src);
     if !util::is_video_ext(&ext) {
@@ -178,11 +203,15 @@ pub async fn import_file(state: &AppState, root: &Path, src: &Path) -> AppResult
             src.display()
         )));
     }
+    if !src.is_file() {
+        return Err(AppError::NotFound(src.display().to_string()));
+    }
     let title = src
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "video".into());
     let (id, dir) = new_item_dir(root, &title)?;
+    let guard = ImportGuard::new(&dir);
     let video = format!("source.{ext}");
     tokio::fs::copy(src, dir.join(&video)).await?;
     let mut item = LibraryItem {
@@ -199,6 +228,7 @@ pub async fn import_file(state: &AppState, root: &Path, src: &Path) -> AppResult
         ..Default::default()
     };
     finalize(state, &dir, &mut item).await?;
+    guard.keep();
     Ok(entry(root, item))
 }
 
@@ -261,6 +291,7 @@ pub async fn import_url(state: &AppState, root: &Path, url: &str) -> AppResult<L
         .take(80)
         .collect::<String>();
     let (id, dir) = new_item_dir(root, &title)?;
+    let guard = ImportGuard::new(&dir);
     let template = dir.join("source.%(ext)s");
 
     let download = util::command(&ytdlp)
@@ -293,7 +324,6 @@ pub async fn import_url(state: &AppState, root: &Path, url: &str) -> AppResult<L
         .await
         .map_err(|_| AppError::other("yt-dlp timed out downloading the video"))??;
     if !download.status.success() {
-        let _ = std::fs::remove_dir_all(&dir);
         let err = String::from_utf8_lossy(&download.stderr);
         return Err(AppError::other(format!("yt-dlp: {}", err.trim())));
     }
@@ -343,6 +373,7 @@ pub async fn import_url(state: &AppState, root: &Path, url: &str) -> AppResult<L
         ..Default::default()
     };
     finalize(state, &dir, &mut item).await?;
+    guard.keep();
     Ok(entry(root, item))
 }
 
@@ -834,6 +865,29 @@ mod tests {
         assert!(plan.iter().any(|(_, r, _)| *r == "end"));
         assert!(plan.windows(2).all(|w| w[1].0 - w[0].0 >= 0.35));
         assert!(plan.len() <= 72);
+    }
+
+    #[test]
+    fn import_guard_removes_folder_unless_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = dir.path().join("item");
+        std::fs::create_dir_all(&item).unwrap();
+        ImportGuard::new(&item).keep();
+        assert!(item.is_dir());
+        drop(ImportGuard::new(&item));
+        assert!(!item.exists());
+    }
+
+    #[tokio::test]
+    async fn missing_source_is_rejected_without_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(library_dir(root)).unwrap();
+        let state = AppState::new(root.join("settings.json"), root.join("data"));
+        let missing = root.join("nowhere").join("clip.mp4");
+        let err = import_file(&state, root, &missing).await.unwrap_err();
+        assert!(matches!(err, AppError::NotFound(_)), "{err}");
+        assert_eq!(std::fs::read_dir(library_dir(root)).unwrap().count(), 0);
     }
 
     #[test]
