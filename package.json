@@ -1,7 +1,7 @@
 {
   "name": "clipwright",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Desktop studio for researching, producing and reviewing short-form videos with AI agents.",
   "license": "MIT",

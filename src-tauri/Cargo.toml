@@ -1,6 +1,6 @@
 [package]
 name = "clipwright"
-version = "0.1.0"
+version = "0.1.1"
 description = "Clipwright: a desktop studio for researching, producing and reviewing short-form videos with AI agents"
 authors = ["Clipwright contributors"]
 license = "MIT"

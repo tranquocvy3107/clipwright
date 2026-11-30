@@ -2,6 +2,23 @@
 
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/), phiên bản theo [SemVer](https://semver.org/).
 
+## [0.1.1] - 2026-11-30
+
+Bản sửa lỗi sau lần chạy thử agent thật đầu tiên.
+
+### Sửa
+
+- **Dừng agent** không còn làm mất câu trả lời đang viết dở. Clipwright gửi lệnh ngắt của Claude Code: phần đã viết
+  được giữ trong hội thoại và tiến trình sẵn sàng cho tin nhắn tiếp theo; chỉ buộc tắt khi Claude Code không phản hồi
+  sau 3 giây. Lượt bị dừng hiện là "đã dừng", không còn báo lỗi.
+- **Chi phí** hiển thị đúng cho từng lượt. Trước đây mỗi lượt hiện tổng cộng dồn của cả tiến trình, và tổng của hội thoại
+  bị cộng trùng.
+- **Nhập video lỗi** không còn để lại thư mục rỗng trong thư viện; file không tồn tại được báo rõ.
+- **Bị chặn quyền**: hiện lý do Claude Code đưa ra; không còn đề xuất quy tắc vô dụng cho lệnh dùng biến, vòng lặp,
+  nối lệnh, hoặc quy tắc đã được phép.
+- Lỗi đăng nhập/API chỉ hiện một lần; nút gửi khi chưa có ghi chú ghi "Gửi ghi chú"; lời nhắn kèm ghi chú review không
+  còn luôn yêu cầu agent sửa và render lại khi bạn chỉ hỏi.
+
 ## [0.1.0] - 2026-11-30
 
 Phiên bản đầu tiên.
