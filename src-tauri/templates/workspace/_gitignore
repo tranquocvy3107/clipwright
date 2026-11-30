@@ -1,0 +1,46 @@
+# Clipwright workspace: chỉ lưu phiên bản file chữ (quy tắc, skill, kiến thức, kịch bản).
+
+# Dữ liệu nội bộ của app
+.clipwright/
+.claude/settings.local.json
+
+# Hệ thống, công cụ
+node_modules/
+out/
+build/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Video, âm thanh: quá lớn cho git
+*.mp4
+*.mov
+*.m4v
+*.webm
+*.mkv
+*.avi
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+
+# Dữ liệu phân tích có thể tạo lại
+library/*/frames/
+library/*/sheets/
+library/*/thumb.jpg
+library/*/manifest.json
+
+# Ghi chú review (dữ liệu làm việc)
+*.review.json
+
+# Ảnh sinh ra trong dự án
+projects/**/*.png
+projects/**/*.jpg
+projects/**/*.jpeg
+projects/**/*.webp
+
+# Tài nguyên dùng chung (trừ README)
+assets/**
+!assets/README.md

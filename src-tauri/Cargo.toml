@@ -1,0 +1,64 @@
+[package]
+name = "clipwright"
+version = "0.1.0"
+description = "Clipwright: a desktop studio for researching, producing and reviewing short-form videos with AI agents"
+authors = ["Clipwright contributors"]
+license = "MIT"
+repository = "https://github.com/tranquocvy3107/clipwright"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+# The `_lib` suffix avoids a name clash with the binary on Windows.
+name = "clipwright_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["protocol-asset"] }
+# tauri-plugin-dialog still pins rfd 0.17 (gtk 0.18), which clashes with tauri 2.13 (gtk 0.19),
+# so file pickers use rfd 0.18 directly.
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
+tauri-plugin-opener = "2.7"
+tauri-plugin-log = "2.10"
+tauri-plugin-window-state = "2.5"
+tauri-plugin-single-instance = "2.5"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["process", "io-util", "sync", "time", "macros", "rt-multi-thread", "fs"] }
+thiserror = "2"
+log = "0.4"
+parking_lot = "0.12"
+
+git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+notify-debouncer-full = "0.8"
+walkdir = "2"
+include_dir = "0.7"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+ab_glyph = "0.2"
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+which = "8"
+dirs = "7"
+trash = "5"
+regex = "1"
+base64 = "0.22"
+deunicode = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
