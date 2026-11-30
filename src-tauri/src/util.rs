@@ -146,7 +146,8 @@ pub fn command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     cmd
 }
 
-/// Blocking variant of [`command`].
+/// Blocking variant of [`command`] (used for `taskkill` on Windows).
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn std_command(program: impl AsRef<OsStr>) -> std::process::Command {
     #[allow(unused_mut)]
     let mut cmd = std::process::Command::new(program);
