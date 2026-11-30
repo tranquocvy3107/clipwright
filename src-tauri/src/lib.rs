@@ -162,6 +162,7 @@ pub fn run() {
             agent::agent_stop,
             agent::agent_status,
             agent::agent_allow_rule,
+            agent::agent_allowed_rules,
             agent::agent_restart,
         ])
         .build(tauri::generate_context!())

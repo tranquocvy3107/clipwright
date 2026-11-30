@@ -1,3 +1,4 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Brain,
   ChevronRight,
@@ -276,16 +277,47 @@ function ResultLine({ item, onSend }: { item: Extract<ChatItem, { kind: "result"
   );
 }
 
+/** What was denied: the Bash command, or the tool's main argument. */
+function deniedLabel(d: Denial): string {
+  const cmd = typeof d.input.command === "string" ? d.input.command : "";
+  const path = typeof d.input.file_path === "string" ? d.input.file_path : "";
+  const detail = (cmd || path).replace(/\s+/g, " ").trim();
+  return detail ? `${d.toolName}: ${detail}` : d.toolName;
+}
+
 function Denials({ denials, onSend }: { denials: Denial[]; onSend: (text: string) => Promise<void> }) {
   const { t } = useTranslation();
-  const rules = [...new Set(denials.map(ruleForDenial))];
+  const qc = useQueryClient();
+  const { data: allowedList } = useQuery({ queryKey: ["agent-allowed-rules"], queryFn: api.agentAllowedRules });
   const [granted, setGranted] = React.useState<string[]>([]);
+  // A rule granted from this box stays listed as allowed after the allowlist refreshes.
+  const allowed = React.useMemo(() => {
+    const set = new Set(allowedList ?? []);
+    for (const rule of granted) set.delete(rule);
+    return set;
+  }, [allowedList, granted]);
+
+  // One row per distinct rule, or per distinct denied call when no rule can help.
+  const rows = React.useMemo(() => {
+    const seen = new Set<string>();
+    const out: { key: string; rule: string | null; label: string; reason?: string }[] = [];
+    for (const d of denials) {
+      const rule = allowedList ? ruleForDenial(d, allowed) : null;
+      const label = rule ?? deniedLabel(d);
+      const key = `${rule ? "rule" : "call"}:${label}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ key, rule, label, reason: d.reason });
+    }
+    return out;
+  }, [denials, allowed, allowedList]);
 
   const allow = async (rule: string) => {
     try {
       const settings = await api.agentAllowRule(rule);
       useApp.getState().setSettings(settings);
       setGranted((g) => [...g, rule]);
+      void qc.invalidateQueries({ queryKey: ["agent-allowed-rules"] });
       await onSend(t("agent.permissionGranted", { rule }));
     } catch (e) {
       toast.error(errorMessage(e));
@@ -297,16 +329,30 @@ function Denials({ denials, onSend }: { denials: Denial[]; onSend: (text: string
       <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-warning">
         <ShieldAlert className="size-4" /> {t("agent.denied")}
       </p>
-      <div className="mt-2 space-y-1.5">
-        {rules.map((rule) => (
-          <div key={rule} className="flex items-center justify-between gap-2">
-            <code className="truncate rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[11.5px]">{rule}</code>
-            <Button size="xs" variant={granted.includes(rule) ? "ghost" : "secondary"} disabled={granted.includes(rule)} onClick={() => allow(rule)}>
-              {granted.includes(rule) ? t("agent.allowed") : t("agent.allowAndContinue")}
-            </Button>
+      <div className="mt-2 space-y-2">
+        {rows.map((row) => (
+          <div key={row.key} className="space-y-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <code className="min-w-0 truncate rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[11.5px]" title={row.label}>
+                {row.label}
+              </code>
+              {row.rule && (
+                <Button
+                  size="xs"
+                  className="shrink-0"
+                  variant={granted.includes(row.rule) ? "ghost" : "secondary"}
+                  disabled={granted.includes(row.rule)}
+                  onClick={() => row.rule && allow(row.rule)}
+                >
+                  {granted.includes(row.rule) ? t("agent.allowed") : t("agent.allowAndContinue")}
+                </Button>
+              )}
+            </div>
+            {row.reason && <p className="selectable text-[11.5px] leading-snug text-muted">{row.reason}</p>}
           </div>
         ))}
       </div>
+      {rows.some((r) => !r.rule) && <p className="mt-2 text-[11.5px] leading-snug text-muted">{t("agent.deniedNoRule")}</p>}
     </div>
   );
 }

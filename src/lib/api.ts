@@ -130,6 +130,7 @@ export const api = {
   agentStop: (threadId: string) => call<void>("agent_stop", { threadId }),
   agentStatus: () => call<AgentStatus[]>("agent_status"),
   agentAllowRule: (rule: string) => call<Settings>("agent_allow_rule", { rule }),
+  agentAllowedRules: () => call<string[]>("agent_allowed_rules"),
   agentRestart: () => call<void>("agent_restart"),
 };
 

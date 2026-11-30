@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyThread, reduce, replay, ruleForDenial, type ChatItem } from "./reducer";
+import { emptyThread, reduce, replay, ruleForDenial, usesShellLogic, type ChatItem, type Denial } from "./reducer";
 
 const assistant = (items: ChatItem[]) => items.filter((i) => i.kind === "assistant") as Extract<ChatItem, { kind: "assistant" }>[];
 
@@ -56,6 +56,87 @@ describe("agent reducer", () => {
     expect(s.items.at(-1)).toMatchObject({ kind: "result", costUsd: 0.2 });
     s = reduce(s, { type: "result", subtype: "success", total_cost_usd: 1.2, clipwright_cost_usd: 0.24 });
     expect(s.items.at(-1)).toMatchObject({ kind: "result", costUsd: 0.24 });
+  });
+
+  it("shows a stopped turn as stopped, keeping the partial reply", () => {
+    let s = reduce(emptyThread(), { type: "clipwright_user", text: "Đếm tới 400", images: [] });
+    s = reduce(s, { type: "stream_event", event: { type: "message_start", message: { id: "m3" } } });
+    s = reduce(s, { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+    s = reduce(s, { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "1\n2\n3" } } });
+    s = reduce(s, { type: "assistant", message: { id: "m3", content: [{ type: "text", text: "1\n2\n3" }] } });
+    s = reduce(s, { type: "user", message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+    s = reduce(s, { type: "result", subtype: "error_during_execution", is_error: true, result: "", clipwright_interrupted: true });
+    expect(s.running).toBe(false);
+    expect(assistant(s.items)).toHaveLength(1);
+    expect(assistant(s.items)[0].blocks[0]).toMatchObject({ kind: "text", text: "1\n2\n3", final: true });
+    expect(s.items.at(-1)).toMatchObject({ kind: "notice", code: "interrupted" });
+    expect(s.items.some((i) => i.kind === "result")).toBe(false);
+  });
+
+  it("shows an API error once", () => {
+    const error = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const s = replay([
+      { type: "clipwright_user", text: "Phân tích", images: [] },
+      { type: "assistant", error: "authentication_failed", is_api_error_message: true, message: { id: "x", content: [{ type: "text", text: error }] } },
+      { type: "result", subtype: "success", is_error: true, result: error },
+    ]);
+    expect(assistant(s.items)).toHaveLength(0);
+    expect(s.items.filter((i) => i.kind === "result")).toMatchObject([{ ok: false, text: error }]);
+    expect(s.items.filter((i) => i.kind === "notice")).toMatchObject([{ code: "auth" }]);
+  });
+
+  it("attaches Claude Code's denial reasons", () => {
+    const loop = "for t in 0 3; do ffmpeg -ss $t -i a.mp4 -frames:v 1 f$t.png; done";
+    const s = replay([
+      { type: "assistant", message: { id: "a", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: loop } }, { type: "tool_use", id: "t2", name: "Write", input: { file_path: "C:/x.md" } }] } },
+      { type: "system", subtype: "permission_denied", tool_use_id: "t1", decision_reason: "A variable in this command can't be checked before it runs" },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t2", content: "Write outside the workspace was denied", is_error: true }] } },
+      {
+        type: "result",
+        subtype: "success",
+        permission_denials: [
+          { tool_name: "Bash", tool_use_id: "t1", tool_input: { command: loop } },
+          { tool_name: "Write", tool_use_id: "t2", tool_input: { file_path: "C:/x.md" } },
+        ],
+      },
+    ]);
+    const result = s.items.at(-1);
+    expect(result?.kind === "result" && result.denials).toEqual([
+      { toolName: "Bash", input: { command: loop }, reason: "A variable in this command can't be checked before it runs" },
+      { toolName: "Write", input: { file_path: "C:/x.md" }, reason: "Write outside the workspace was denied" },
+    ]);
+  });
+
+  it("offers a rule only for plain commands that are not already allowed", () => {
+    const bash = (command: string): Denial => ({ toolName: "Bash", input: { command } });
+    const allowed = new Set(["Read", "Write", "Bash(ffmpeg *)", "Bash(echo *)"]);
+    expect(ruleForDenial(bash("magick in.png -resize 50% out.png"), allowed)).toBe("Bash(magick *)");
+    expect(ruleForDenial(bash("awk '{print $1}' list.txt"), allowed)).toBe("Bash(awk *)");
+    expect(ruleForDenial(bash('grep "a;b|c" notes.txt'), allowed)).toBe("Bash(grep *)");
+    expect(ruleForDenial(bash("ffmpeg -i in.mp4 out.png"), allowed)).toBeNull();
+    expect(ruleForDenial(bash('echo "price \\$5"'), allowed)).toBeNull();
+    expect(ruleForDenial(bash('"C:/Program Files/x.exe" --help'), allowed)).toBeNull();
+    expect(ruleForDenial({ toolName: "Write", input: { file_path: "C:/x.md" } }, allowed)).toBeNull();
+    expect(ruleForDenial({ toolName: "mcp__effectcraft__render", input: {} }, allowed)).toBe("mcp__effectcraft__render");
+    expect(ruleForDenial(bash("magick a.png b.png"), new Set(["Bash"]))).toBeNull();
+    for (const cmd of [
+      "for t in 1 2; do echo $t; done",
+      "mkdir -p review && ffmpeg -ss 1 -i a.mp4 f.png",
+      "ffmpeg -i a.mp4 -f null - 2>&1 | grep bbox",
+      "cd projects; ls",
+      "echo $(date)",
+      "echo `date`",
+      'ffmpeg -ss "$t" -i a.mp4 f.png',
+      "(cd x && ls)",
+      "FOO=1 node build.js",
+      "diff <(sort a) <(sort b)",
+      "while true\ndo sleep 1\ndone",
+    ]) {
+      expect(usesShellLogic(cmd), cmd).toBe(true);
+      expect(ruleForDenial(bash(cmd)), cmd).toBeNull();
+    }
+    expect(usesShellLogic("ffmpeg -i a.mp4 -vf \"scale=768:-2\" out.png 2>&1")).toBe(false);
+    expect(usesShellLogic('echo "price \\$5"')).toBe(false);
   });
 
   it("ignores subagent traffic and reports abnormal exits", () => {

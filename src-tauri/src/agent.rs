@@ -1,7 +1,9 @@
 //! Embeds Claude Code as the production agent. Each chat thread maps to one Claude Code
 //! session; while a thread is active a long-lived `claude -p` process speaks stream-json over
-//! stdin/stdout. Interrupting kills the process (Windows) or sends SIGINT (Unix); the next
-//! message resumes the same session with `--resume`.
+//! stdin/stdout. Stopping sends Claude Code's stream-json interrupt request, which ends the
+//! turn, keeps the partial reply in the session and leaves the process ready for the next
+//! message. If the process does not answer in time it is killed, and the next message resumes
+//! the same session with `--resume`.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -9,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use parking_lot::Mutex;
@@ -25,6 +28,9 @@ use crate::tools::{self, ToolInfo};
 use crate::util;
 
 const MAX_STORED_STRING: usize = 12_000;
+
+/// How long Stop waits for Claude Code to end the turn before killing the process.
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 const BASE_ALLOW: &[&str] = &[
     "Read",
@@ -133,6 +139,8 @@ struct AgentProc {
     pid: u32,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     busy: AtomicBool,
+    /// Set while a Stop request waits for the turn to end; marks that turn's `result`.
+    interrupting: AtomicBool,
     /// `total_cost_usd` of this process's previous `result` (Claude Code reports it cumulatively).
     last_total_cost: Mutex<f64>,
 }
@@ -205,15 +213,6 @@ fn kill_tree(pid: u32) {
     // The agent runs in its own process group (see `spawn`).
     unsafe {
         libc::kill(-(pid as i32), libc::SIGTERM);
-    }
-}
-
-#[cfg(unix)]
-fn interrupt(pid: u32) {
-    if pid != 0 {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGINT);
-        }
     }
 }
 
@@ -504,6 +503,7 @@ async fn spawn(
         pid,
         stdin: tokio::sync::Mutex::new(child.stdin.take()),
         busy: AtomicBool::new(false),
+        interrupting: AtomicBool::new(false),
         last_total_cost: Mutex::new(0.0),
     });
     state.agents.insert(&meta.id, proc.clone());
@@ -583,6 +583,43 @@ fn turn_cost(event: &Value, previous_total: f64) -> f64 {
     (total - previous_total).max(0.0)
 }
 
+/// Bookkeeping for a turn's `result`: returns its own cost and the error to record, and marks
+/// the event for the UI (`clipwright_cost_usd`, and `clipwright_interrupted` when Stop ended it).
+fn settle_result(proc: &AgentProc, event: &mut Value) -> (f64, Option<String>) {
+    let total = event
+        .get("total_cost_usd")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let cost = {
+        let mut last = proc.last_total_cost.lock();
+        let cost = turn_cost(event, *last);
+        *last = total;
+        cost
+    };
+    let is_error = event
+        .get("is_error")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // A turn ended by Stop reports an error; it is the user's choice, not a failure.
+    let interrupted = proc.interrupting.swap(false, Ordering::SeqCst) && is_error;
+    if let Some(obj) = event.as_object_mut() {
+        // The UI shows this per-turn figure instead of the cumulative total.
+        obj.insert("clipwright_cost_usd".into(), json!(cost));
+        if interrupted {
+            obj.insert("clipwright_interrupted".into(), json!(true));
+        }
+    }
+    let error = (is_error && !interrupted).then(|| {
+        event
+            .get("result")
+            .and_then(Value::as_str)
+            .or_else(|| event.get("subtype").and_then(Value::as_str))
+            .unwrap_or("error")
+            .to_string()
+    });
+    (cost, error)
+}
+
 fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, line: &str) {
     let line = line.trim();
     if line.is_empty() {
@@ -619,39 +656,15 @@ fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, 
             });
         }
         "result" => {
-            proc.busy.store(false, Ordering::SeqCst);
-            let total = event
-                .get("total_cost_usd")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0);
-            let cost = {
-                let mut last = proc.last_total_cost.lock();
-                let cost = turn_cost(&event, *last);
-                *last = total;
-                cost
-            };
-            // The UI shows this per-turn figure instead of the cumulative total.
-            if let Some(obj) = event.as_object_mut() {
-                obj.insert("clipwright_cost_usd".into(), json!(cost));
-            }
-            let is_error = event
-                .get("is_error")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let error = is_error.then(|| {
-                event
-                    .get("result")
-                    .and_then(Value::as_str)
-                    .or_else(|| event.get("subtype").and_then(Value::as_str))
-                    .unwrap_or("error")
-                    .to_string()
-            });
+            let (cost, error) = settle_result(proc, &mut event);
             update_meta(root, thread_id, |m| {
                 m.turns += 1;
                 m.total_cost_usd += cost;
                 m.last_error = error;
                 m.updated_at = util::now_iso();
             });
+            // Cleared last: `agent_stop` waits for it, after the interrupt flag was read.
+            proc.busy.store(false, Ordering::SeqCst);
         }
         _ => {}
     }
@@ -825,10 +838,7 @@ pub async fn agent_send(
     if !text.trim().is_empty() {
         content.push(json!({ "type": "text", "text": text }));
     }
-    let line = format!(
-        "{}\n",
-        json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null })
-    );
+    let message = json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null });
 
     proc.busy.store(true, Ordering::SeqCst);
     emit(
@@ -836,19 +846,7 @@ pub async fn agent_send(
         &thread_id,
         json!({ "type": "clipwright_status", "state": "running" }),
     );
-    let mut guard = proc.stdin.lock().await;
-    let write = match guard.as_mut() {
-        Some(stdin) => {
-            let r = stdin.write_all(line.as_bytes()).await;
-            match r {
-                Ok(()) => stdin.flush().await,
-                Err(e) => Err(e),
-            }
-        }
-        None => Err(std::io::Error::other("agent stdin closed")),
-    };
-    drop(guard);
-    if let Err(e) = write {
+    if let Err(e) = write_line(&proc, &message).await {
         proc.busy.store(false, Ordering::SeqCst);
         state.agents.kill(&thread_id);
         return Err(AppError::other(format!(
@@ -858,17 +856,65 @@ pub async fn agent_send(
     Ok(())
 }
 
+/// Writes one stream-json message to the agent's stdin.
+async fn write_line(proc: &AgentProc, value: &Value) -> std::io::Result<()> {
+    let line = format!("{value}\n");
+    let mut guard = proc.stdin.lock().await;
+    let stdin = guard
+        .as_mut()
+        .ok_or_else(|| std::io::Error::other("agent stdin closed"))?;
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.flush().await
+}
+
+/// Waits until the current turn has ended (its `result` arrived or the process exited).
+async fn wait_idle(proc: &AgentProc, limit: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + limit;
+    while proc.busy.load(Ordering::SeqCst) {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    true
+}
+
+/// Stops the running turn. Claude Code's interrupt request ends it gracefully: the partial
+/// reply stays in the session and the process stays ready for the next message. Only when the
+/// process does not answer within `STOP_GRACE` is it killed (the next message then resumes).
 #[tauri::command]
-pub fn agent_stop(app: AppHandle, state: State<'_, AppState>, thread_id: String) -> AppResult<()> {
+pub async fn agent_stop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    thread_id: String,
+) -> AppResult<()> {
     let root = state.root()?;
     check_id(&thread_id)?;
     let Some(proc) = state.agents.get(&thread_id) else {
         return Ok(());
     };
+    if !proc.busy.load(Ordering::SeqCst) {
+        // Nothing is running; just let the UI leave its running state.
+        emit(
+            &app,
+            &thread_id,
+            json!({ "type": "clipwright_status", "state": "idle" }),
+        );
+        return Ok(());
+    }
+    proc.interrupting.store(true, Ordering::SeqCst);
+    let request = json!({
+        "type": "control_request",
+        "request_id": uuid::Uuid::new_v4().to_string(),
+        "request": { "subtype": "interrupt" },
+    });
+    let ended = write_line(&proc, &request).await.is_ok() && wait_idle(&proc, STOP_GRACE).await;
+    proc.interrupting.store(false, Ordering::SeqCst);
+    if ended {
+        // The turn's `result` (marked `clipwright_interrupted`) already told the UI.
+        return Ok(());
+    }
     proc.busy.store(false, Ordering::SeqCst);
-    #[cfg(unix)]
-    interrupt(proc.pid);
-    #[cfg(windows)]
     state.agents.kill(&thread_id);
     let event = json!({ "type": "clipwright_interrupted", "at": util::now_iso() });
     append_event(&root, &thread_id, &event);
@@ -879,6 +925,15 @@ pub fn agent_stop(app: AppHandle, state: State<'_, AppState>, thread_id: String)
 #[tauri::command]
 pub fn agent_status(state: State<'_, AppState>) -> Vec<AgentStatus> {
     state.agents.status()
+}
+
+/// Permission rules the agent runs with (built-in allowlist, detected ArtCraft CLIs and MCP
+/// servers, the user's extra rules), so the UI never offers to allow what is already allowed.
+#[tauri::command]
+pub async fn agent_allowed_rules(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    let tools = state.tools().await;
+    let agent = state.settings.read().agent.clone();
+    Ok(allow_rules(&agent, &tools))
 }
 
 /// Adds a permission rule (e.g. after a denial) and restarts agent processes so the next
@@ -945,6 +1000,49 @@ mod tests {
         assert!((turn_cost(&older_cli, 0.75) - 0.21).abs() < 1e-9);
         assert!((turn_cost(&older_cli, 0.0) - 0.96).abs() < 1e-9);
         assert_eq!(turn_cost(&json!({ "model_usage_since_last_result": {} }), 0.5), 0.0);
+    }
+
+    fn idle_proc() -> AgentProc {
+        AgentProc {
+            pid: 0,
+            stdin: tokio::sync::Mutex::new(None),
+            busy: AtomicBool::new(false),
+            interrupting: AtomicBool::new(false),
+            last_total_cost: Mutex::new(0.0),
+        }
+    }
+
+    #[test]
+    fn a_stopped_turn_is_not_an_error() {
+        let proc = idle_proc();
+        proc.interrupting.store(true, Ordering::SeqCst);
+        let mut stopped = json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "result": "", "total_cost_usd": 0.01 });
+        let (cost, error) = settle_result(&proc, &mut stopped);
+        assert_eq!(error, None);
+        assert_eq!(stopped["clipwright_interrupted"], true);
+        assert!((cost - 0.01).abs() < 1e-9);
+        assert!(!proc.interrupting.load(Ordering::SeqCst));
+        // A real failure in a later turn is still recorded as one.
+        let mut failed = json!({ "type": "result", "is_error": true, "result": "API Error: overloaded", "total_cost_usd": 0.03 });
+        let (cost, error) = settle_result(&proc, &mut failed);
+        assert_eq!(error.as_deref(), Some("API Error: overloaded"));
+        assert!(failed.get("clipwright_interrupted").is_none());
+        assert!((cost - 0.02).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn stop_waits_for_the_turn_to_end() {
+        let proc = Arc::new(idle_proc());
+        proc.busy.store(true, Ordering::SeqCst);
+        let p = proc.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            p.busy.store(false, Ordering::SeqCst);
+        });
+        assert!(wait_idle(&proc, Duration::from_secs(2)).await);
+        proc.busy.store(true, Ordering::SeqCst);
+        assert!(!wait_idle(&proc, Duration::from_millis(150)).await);
+        assert!(write_line(&proc, &json!({})).await.is_err(), "no stdin");
     }
 
     #[test]

@@ -532,7 +532,7 @@ export function MediaReview({
         <Tip label={t("review.sendHint")} shortcut="Ctrl Enter">
           <Button size="sm" variant="primary" className="ml-1" disabled={sending || openNotes.length === 0} onClick={() => void send()}>
             {sending ? <Spinner className="size-3.5" /> : <Send />}
-            {compact ? openNotes.length || "" : t("review.send", { count: openNotes.length })}
+            {compact ? openNotes.length || "" : openNotes.length ? t("review.send", { count: openNotes.length }) : t("review.sendNone")}
           </Button>
         </Tip>
       </div>

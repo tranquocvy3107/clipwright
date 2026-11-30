@@ -474,6 +474,7 @@
     "denied": "The agent was blocked from using",
     "allowed": "Allowed",
     "allowAndContinue": "Allow and continue",
+    "deniedNoRule": "No rule can pre-approve these: the command uses variables, loops or chained commands, or it is already allowed and was blocked for another reason. Ask the agent to run simple commands one at a time, or switch the agent to Auto in its settings.",
     "permissionGranted": "Permission granted for `{{rule}}`. Please continue the task that was blocked.",
     "notices": {
       "compacted": "Conversation context was compacted to continue.",
@@ -505,6 +506,7 @@
     "grid": "Rule-of-thirds grid",
     "sendHint": "Send new notes with annotated frames to the agent",
     "send": "Send {{count}} notes",
+    "sendNone": "Send notes",
     "rangeActive": "Marking a range from {{time}}; press O to end it",
     "stepBack": "Back one frame",
     "play": "Play",
@@ -549,7 +551,7 @@
       "image": "image {{n}}",
       "noComment": "(no description)",
       "header": "Notes (normalized 0–1 coordinates, origin top left; images attached in order):",
-      "footer": "Fix the video following the review-fixes skill: find the source that produced it, address each note, render a new version with the next version number, then report what changed for each note.",
+      "footer": "Handle each note with the review-fixes skill: answer questions and comments; change the source and render a new version (next version number) only where a note asks for a change. Then report on each note: what you answered or changed.",
       "learnTag": "[Learn from reference]",
       "footerLearn": "These are moments I want to learn from. For each one, analyze the technique, why it works and how to recreate it with our tools, then propose a learning to add to the knowledge base."
     }

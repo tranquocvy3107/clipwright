@@ -474,6 +474,7 @@
     "denied": "Agent bị chặn khi dùng công cụ sau",
     "allowed": "Đã cho phép",
     "allowAndContinue": "Cho phép và tiếp tục",
+    "deniedNoRule": "Không có quy tắc nào cho phép sẵn được: lệnh dùng biến, vòng lặp hoặc nối nhiều lệnh, hoặc đã được cho phép nhưng bị chặn vì lý do khác. Hãy nhờ agent chạy từng lệnh đơn giản, hoặc chọn quyền Tự động trong cài đặt agent.",
     "permissionGranted": "Đã cấp quyền `{{rule}}`. Hãy tiếp tục công việc vừa bị chặn.",
     "notices": {
       "compacted": "Đã nén ngữ cảnh hội thoại để tiếp tục.",
@@ -505,6 +506,7 @@
     "grid": "Lưới 1/3",
     "sendHint": "Gửi các ghi chú mới kèm ảnh khung hình cho agent",
     "send": "Gửi {{count}} ghi chú",
+    "sendNone": "Gửi ghi chú",
     "rangeActive": "Đang đánh dấu đoạn từ {{time}}, nhấn O để kết thúc",
     "stepBack": "Lùi 1 khung hình",
     "play": "Phát",
@@ -549,7 +551,7 @@
       "image": "ảnh {{n}}",
       "noComment": "(chưa có mô tả)",
       "header": "Ghi chú (toạ độ chuẩn hoá 0–1, gốc góc trên bên trái; ảnh đính kèm theo thứ tự):",
-      "footer": "Hãy sửa video theo skill review-fixes: tìm nguồn tạo ra video, sửa từng ghi chú, render bản mới với số phiên bản tiếp theo, rồi báo lại từng điểm đã sửa.",
+      "footer": "Xử lý từng ghi chú theo skill review-fixes: trả lời câu hỏi và nhận xét; chỉ sửa nguồn và render bản mới (số phiên bản tiếp theo) khi ghi chú yêu cầu thay đổi. Cuối cùng báo lại từng ghi chú: đã trả lời gì hoặc đã sửa gì.",
       "learnTag": "[Học từ video mẫu]",
       "footerLearn": "Đây là những khoảnh khắc tôi muốn học. Với từng điểm, hãy phân tích kỹ thuật được dùng, vì sao hiệu quả, cách tái tạo bằng công cụ của chúng ta, rồi đề xuất bài học nên thêm vào kiến thức."
     }

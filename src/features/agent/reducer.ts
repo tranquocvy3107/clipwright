@@ -17,6 +17,8 @@ export type Block =
 export interface Denial {
   toolName: string;
   input: Record<string, unknown>;
+  /** Why Claude Code refused, when it says (e.g. "A variable in this command can't be checked…"). */
+  reason?: string;
 }
 
 export type ChatItem =
@@ -43,6 +45,8 @@ export interface ThreadView {
   skills?: string[];
   mcpServers?: { name: string; status: string }[];
   currentMessageId?: string;
+  /** Denial reasons by tool_use_id, from `system/permission_denied` events. */
+  denialReasons?: Record<string, string>;
   seq: number;
 }
 
@@ -216,6 +220,37 @@ function applyToolResults(state: ThreadView, raw: Json): ThreadView {
   return changed ? { ...state, items } : state;
 }
 
+/** Error text of a denied tool call, used as the reason when Claude Code sent no explicit one. */
+function toolErrorText(items: ChatItem[], toolId: string): string | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind !== "assistant") continue;
+    const b = it.blocks.find((x) => x.kind === "tool" && x.id === toolId);
+    if (b?.kind === "tool") return b.result?.isError ? b.result.text.trim() || undefined : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Claude Code also reports API errors (e.g. an expired login) as a synthetic assistant message
+ * before the failed `result`. Drop that echo so the error is shown once.
+ */
+function dropEchoedError(items: ChatItem[], text: string): ChatItem[] {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.kind === "user") break;
+    if (it.kind !== "assistant") continue;
+    const last = it.blocks.at(-1);
+    if (last?.kind !== "text" || last.text.trim() !== text.trim()) break;
+    const next = items.slice();
+    const blocks = it.blocks.slice(0, -1);
+    if (blocks.length) next[i] = { ...it, blocks };
+    else next.splice(i, 1);
+    return next;
+  }
+  return items;
+}
+
 export function reduce(state: ThreadView, rawEvent: unknown): ThreadView {
   const ev = asObj(rawEvent);
   const type = asStr(ev.type);
@@ -260,27 +295,47 @@ export function reduce(state: ThreadView, rawEvent: unknown): ThreadView {
         const [id, seq] = nextId(state, "notice");
         return { ...state, seq, items: [...state.items, { kind: "notice", id, tone: "info", code: "compacted" }] };
       }
+      if (subtype === "permission_denied") {
+        const toolId = asStr(ev.tool_use_id);
+        const reason = asStr(ev.decision_reason) ?? asStr(ev.message);
+        if (!toolId || !reason) return state;
+        return { ...state, denialReasons: { ...state.denialReasons, [toolId]: reason } };
+      }
       return state;
     }
     case "result": {
+      // A turn ended with Stop: Claude Code reports it as an error, but it is the user's choice.
+      if (ev.clipwright_interrupted === true) {
+        const [id, seq] = nextId(state, "notice");
+        return {
+          ...state,
+          seq,
+          running: false,
+          currentMessageId: undefined,
+          items: [...state.items, { kind: "notice", id, tone: "info", code: "interrupted" }],
+        };
+      }
       const [id, seq] = nextId(state, "result");
       const isError = ev.is_error === true;
       const errors = asArr(ev.errors).filter((x): x is string => typeof x === "string");
+      const text = isError ? (asStr(ev.result) ?? errors.join("\n")) : undefined;
       const item: ChatItem = {
         kind: "result",
         id,
         ok: !isError,
         subtype: asStr(ev.subtype) ?? "success",
-        text: isError ? (asStr(ev.result) ?? errors.join("\n")) : undefined,
+        text,
         costUsd: turnCost(ev),
         durationMs: asNum(ev.duration_ms),
         turns: asNum(ev.num_turns),
         denials: asArr(ev.permission_denials).map((d) => {
           const o = asObj(d);
-          return { toolName: asStr(o.tool_name) ?? "?", input: asObj(o.tool_input) };
+          const toolId = asStr(o.tool_use_id);
+          const reason = toolId ? (state.denialReasons?.[toolId] ?? toolErrorText(state.items, toolId)) : undefined;
+          return { toolName: asStr(o.tool_name) ?? "?", input: asObj(o.tool_input), ...(reason ? { reason } : {}) };
         }),
       };
-      const items = [...state.items, item];
+      const items = [...(text ? dropEchoedError(state.items, text) : state.items), item];
       // Point the user at the fix when Claude Code is not logged in.
       if (isError && /authenticat|oauth|log ?in|api key|credential/i.test(item.kind === "result" ? (item.text ?? "") : "")) {
         items.push({ kind: "notice", id: `notice-auth-${seq}`, tone: "warn", code: "auth" });
@@ -322,12 +377,53 @@ export function replay(events: unknown[]): ThreadView {
   return { ...state, running: false };
 }
 
-/** Suggests a permission rule for a denied tool call, e.g. `Bash(magick *)`. */
-export function ruleForDenial(d: Denial): string {
+/**
+ * True when a Bash command uses shell logic (variables, substitution, loops, subshells, command
+ * chains or pipes). Claude Code cannot check such commands against a prefix rule up front, so no
+ * `Bash(<cmd> *)` rule would let them run.
+ */
+export function usesShellLogic(command: string): boolean {
+  // Single-quoted text is literal; double-quoted text still expands `$` and backticks.
+  let plain = "";
+  let expanding = "";
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (quote === '"' && c === "\\") i++; // escaped character is literal
+      else if (quote === '"') expanding += c;
+      continue;
+    }
+    if (c === "\\") {
+      i++; // escaped character outside quotes is literal
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      continue;
+    }
+    plain += c;
+    expanding += c;
+  }
+  if (/[$`]/.test(expanding)) return true;
+  if (/&&|\|\||[;|\n]|[<>]\(/.test(plain)) return true;
+  return /^\s*(\(|\{|(for|while|until|if|case|select|function)\b|[A-Za-z_][A-Za-z0-9_]*=)/.test(plain);
+}
+
+/**
+ * Suggests a narrow permission rule for a denied tool call, e.g. `Bash(magick *)`, or null when
+ * no rule would help: the command uses shell logic, or the rule is already allowed (then the
+ * denial has another reason, shown next to it).
+ */
+export function ruleForDenial(d: Denial, allowed: ReadonlySet<string> = new Set()): string | null {
+  let rule = d.toolName;
   if (d.toolName === "Bash") {
     const cmd = typeof d.input.command === "string" ? d.input.command.trim() : "";
-    const first = cmd.split(/\s+/)[0]?.replace(/^["']|["']$/g, "");
-    return first ? `Bash(${first} *)` : "Bash";
+    if (!cmd || usesShellLogic(cmd)) return null;
+    const first = cmd.split(/\s+/)[0];
+    if (!first || /["'\\]/.test(first)) return null;
+    rule = `Bash(${first} *)`;
   }
-  return d.toolName;
+  return allowed.has(rule) || allowed.has(d.toolName) ? null : rule;
 }
