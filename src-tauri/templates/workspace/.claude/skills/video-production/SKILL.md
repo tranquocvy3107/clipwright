@@ -39,14 +39,23 @@ Dừng lại xin ý kiến người dùng sau bước 2 và bước 3.
 7. **Âm thanh.** Giọng đọc theo brief, nhạc nền, SFX khớp nhịp cắt. Mix khoảng -14 LUFS, giọng to hơn nhạc 8–12 dB,
    true peak không quá -1 dBTP.
 8. **Kiểm tra và render.** Theo `knowledge/quality-checklist.md`. Trích khung hình để tự kiểm tra,
-   render `renders/vN.mp4`, báo cáo ngắn những gì đã làm.
+   render `renders/vN.mp4`, báo cáo ngắn những gì đã làm. Bản render là H.264 `yuv420p` dải màu giới hạn (TV),
+   không phải `yuvj420p`:
+   - FFmpeg: lệnh encode cuối có `-pix_fmt yuv420p -color_range tv`. Chỉ `-pix_fmt yuv420p` thì khung JPEG
+     (dải đầy đủ) vẫn ra `yuvj420p`.
+   - Remotion: `npx remotion render … --pixel-format=yuv420p --color-space=bt709`. `--pixel-format=yuv420p`
+     là mặc định nhưng không đổi dải màu; `--color-space=bt709` mới chuyển về dải giới hạn.
+   - Ghép âm thanh bằng `-c:v copy` giữ nguyên định dạng của bản dựng, nên phải xuất đúng từ bước dựng.
+   - Kiểm tra: `ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt,color_range -of csv=p=0 renders/vN.mp4`
+     phải ra `yuv420p,tv`.
 
 ## Công cụ
 
-- **Remotion**: cài skill chính thức nếu chưa có (`npx skills add remotion-dev/skills`), render bằng `npx remotion render`.
+- **Remotion**: cài skill chính thức nếu chưa có (`npx skills add remotion-dev/skills`), render bằng
+  `npx remotion render … --pixel-format=yuv420p --color-space=bt709`.
   Giấy phép miễn phí cho cá nhân và công ty tối đa 3 người.
 - **HyperFrames**: `npx hyperframes init|preview|render`, giấy phép Apache-2.0.
-- **FFmpeg**: ghép, cắt, chuẩn hoá âm thanh, trích khung hình kiểm tra.
+- **FFmpeg**: ghép, cắt, chuẩn hoá âm thanh, trích khung hình kiểm tra. Encode video với `-pix_fmt yuv420p -color_range tv`.
 - **Codex**: tạo và chỉnh ảnh (skill `codex-imagegen`).
 - **ArtCraft**: EffectCraft (motion graphics, template), SoundCraft (mix, loudness), PhotoCraft (template PSD),
   VectorCraft (vector sang PNG), FilmCraft (xuất bản dựng, phụ đề). Xem skill `artcraft-tools`.

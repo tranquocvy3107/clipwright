@@ -269,8 +269,11 @@ export function reduce(state: ThreadView, rawEvent: unknown): ThreadView {
       };
       return { ...state, seq, running: true, items: [...state.items, item] };
     }
-    case "clipwright_status":
-      return { ...state, running: ev.state === "running" };
+    case "clipwright_status": {
+      // Also sent when Claude Code starts a turn by itself, e.g. after a background render ends.
+      const running = ev.state === "running";
+      return running === state.running ? state : { ...state, running };
+    }
     case "stream_event":
       return applyStreamEvent(state, ev);
     case "assistant":

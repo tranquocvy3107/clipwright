@@ -2,6 +2,25 @@
 
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/), phiên bản theo [SemVer](https://semver.org/).
 
+## [Chưa phát hành]
+
+### Thêm
+
+- **Cài đặt → Công cụ** hiện trạng thái đăng nhập của Claude Code (`claude auth status`) và Codex
+  (`codex login status`): đã đăng nhập, chưa đăng nhập (kể cả phiên đã hết hạn) hoặc không rõ, kèm cách đăng nhập.
+  Nút Quét lại công cụ kiểm tra lại.
+
+### Sửa
+
+- **Lượt agent tự bắt đầu** (ví dụ khi bản render chạy nền xong sau khi lượt trước đã kết thúc) hiện đang chạy,
+  có nút Dừng và được đếm trên thanh trạng thái.
+- **Chọn trọng tâm** ("Bạn muốn học gì từ video này?") không còn mất dấu chọn khi bấm nhanh hoặc khi chuyển tab
+  rồi quay lại.
+- **PhotoCraft MCP** kết nối được: bỏ cờ `--headless` mà `photocraft-cli mcp` không nhận (chế độ headless là mặc định).
+- **Mẫu workspace**: checklist chất lượng và skill sản xuất yêu cầu render `yuv420p` dải màu giới hạn
+  (`-pix_fmt yuv420p -color_range tv`; Remotion `--pixel-format=yuv420p --color-space=bt709`) thay vì `yuvj420p`.
+  Workspace đã có giữ bản cũ của hai file này.
+
 ## [0.1.1] - 2026-11-30
 
 Bản sửa lỗi sau lần chạy thử agent thật đầu tiên.

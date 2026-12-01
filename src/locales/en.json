@@ -191,7 +191,16 @@
       "pathPlaceholder": "Path to the executable (empty = auto-detect)",
       "whisper": "Transcription (whisper.cpp)",
       "whisperModel": "Whisper model (ggml)",
-      "whisperHint": "Needs whisper-cli and a ggml model (large-v3-turbo recommended) to transcribe reference videos."
+      "whisperHint": "Needs whisper-cli and a ggml model (large-v3-turbo recommended) to transcribe reference videos.",
+      "login": {
+        "loggedIn": "Logged in",
+        "loggedOut": "Not logged in",
+        "unknown": "Login unknown"
+      },
+      "loginHint": {
+        "claude": "Open a terminal, run `claude`, type `/login`, then click Rescan tools.",
+        "codex": "Open a terminal, run `codex login`, then click Rescan tools."
+      }
     },
     "about": {
       "tagline": "Short-form video studio with an AI agent",

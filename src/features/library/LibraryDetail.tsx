@@ -10,7 +10,7 @@ import { Badge, EmptyState, Field, Input, Progress, Spinner, Textarea } from "@/
 import { Panel, PanelGroup, ResizeHandle } from "@/components/ui/resizable";
 import { ChatPanel } from "@/features/agent/ChatPanel";
 import { FOCUS_AREAS, analysisPrompt, learningPrompt } from "@/features/agent/prompts";
-import { sendToSubject } from "@/features/agent/threads";
+import { sendToSubject, useSubjectThreads } from "@/features/agent/threads";
 import { MediaReview } from "@/features/review/MediaReview";
 import { usePlayerBus } from "@/features/review/playerBus";
 import { useFileText } from "@/hooks/queries";
@@ -20,6 +20,7 @@ import type { AnalysisJson, LibraryEntry } from "@/lib/types";
 import { cn, formatBytes, formatDuration, formatShortTime } from "@/lib/utils";
 import { useAgent } from "@/stores/agent";
 import { useApp } from "@/stores/app";
+import { draftKey, savedDraft, toggled, useFocusDrafts, type FocusDraft } from "./focusDraft";
 import { useEntryStatus } from "./LibraryView";
 
 export function LibraryDetail({ id }: { id: string }) {
@@ -152,7 +153,9 @@ function AnalysisTab({ entry, preparing, onLearned }: { entry: LibraryEntry; pre
   const { t } = useTranslation();
   const { data: analysis } = useFileText(entry.hasAnalysis ? `${entry.dir}/analysis.md` : null);
   const { data: suggestionsRaw } = useFileText(entry.hasSuggestions ? `${entry.dir}/analysis.json` : null);
-  const busy = useAgent((s) => Object.entries(s.busy).some(([, v]) => v));
+  // Only this video's own conversation blocks a new analysis; other threads run in their own processes.
+  const { threads } = useSubjectThreads(entry.dir);
+  const busy = useAgent((s) => threads.some((th) => s.busy[th.id]));
   const suggestions = React.useMemo<AnalysisJson | null>(() => {
     if (!suggestionsRaw) return null;
     try {
@@ -232,17 +235,24 @@ function AnalysisTab({ entry, preparing, onLearned }: { entry: LibraryEntry; pre
 function FocusPicker({ entry, suggestions, onSent }: { entry: LibraryEntry; suggestions: AnalysisJson | null; onSent: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const [areas, setAreas] = React.useState<string[]>(entry.focus?.areas ?? []);
-  const [picked, setPicked] = React.useState<string[]>([]);
-  const [note, setNote] = React.useState(entry.focus?.note ?? "");
+  const root = useApp((s) => s.workspace?.root ?? "");
+  const key = draftKey(root, entry.id);
+  const saved = React.useMemo(() => savedDraft(entry.focus), [entry.focus]);
+  const { areas, picked, note } = useFocusDrafts((s) => s.drafts[key]) ?? saved;
   const items = suggestions?.suggestions ?? [];
+  const chosen = items.filter((s) => picked.includes(s.id));
+  // Each change applies to the latest draft in the store, never to this render's copy.
+  const change = (fn: (draft: FocusDraft) => FocusDraft) => useFocusDrafts.getState().update(key, saved, fn);
+  const toggleArea = (area: string) => change((d) => ({ ...d, areas: toggled(d.areas, area) }));
+  const togglePick = (id: string) => change((d) => ({ ...d, picked: toggled(d.picked, id) }));
 
   const send = useMutation({
     mutationFn: async () => {
-      const focus = { areas, note, at: new Date().toISOString() };
+      const draft = useFocusDrafts.getState().drafts[key] ?? saved;
+      const focus = { areas: draft.areas, note: draft.note, at: new Date().toISOString() };
       await api.libraryUpdate(entry.id, { focus });
-      const chosen = items.filter((s) => picked.includes(s.id));
-      await sendToSubject(entry.dir, learningPrompt(entry, areas, note, chosen), [], entry.title);
+      const picks = items.filter((s) => draft.picked.includes(s.id));
+      await sendToSubject(entry.dir, learningPrompt(entry, draft.areas, draft.note, picks), [], entry.title);
     },
     onSuccess: () => {
       toast.success(t("library.learningStarted"));
@@ -251,8 +261,6 @@ function FocusPicker({ entry, suggestions, onSent }: { entry: LibraryEntry; sugg
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
-
-  const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
   return (
     <div className="rounded-xl border border-accent/30 bg-accent-soft/40 p-5">
@@ -272,7 +280,7 @@ function FocusPicker({ entry, suggestions, onSent }: { entry: LibraryEntry; sugg
           {items.map((s) => (
             <button
               key={s.id}
-              onClick={() => toggle(picked, setPicked, s.id)}
+              onClick={() => togglePick(s.id)}
               className={cn(
                 "flex w-full items-start gap-2.5 rounded-lg border bg-surface px-3 py-2 text-left transition-colors",
                 picked.includes(s.id) ? "border-accent ring-1 ring-accent/40" : "border-border hover:border-border-strong",
@@ -308,7 +316,7 @@ function FocusPicker({ entry, suggestions, onSent }: { entry: LibraryEntry; sugg
           {FOCUS_AREAS.map((a) => (
             <button
               key={a}
-              onClick={() => toggle(areas, setAreas, a)}
+              onClick={() => toggleArea(a)}
               className={cn(
                 "h-7 rounded-full border px-3 text-[12px] font-medium transition-colors",
                 areas.includes(a) ? "border-accent bg-accent text-accent-foreground" : "border-border bg-surface text-muted hover:text-foreground",
@@ -320,10 +328,19 @@ function FocusPicker({ entry, suggestions, onSent }: { entry: LibraryEntry; sugg
         </div>
       </div>
 
-      <Textarea className="mt-4" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("library.notePlaceholder")} />
+      <Textarea
+        className="mt-4"
+        rows={3}
+        value={note}
+        onChange={(e) => {
+          const value = e.target.value;
+          change((d) => ({ ...d, note: value }));
+        }}
+        placeholder={t("library.notePlaceholder")}
+      />
       <div className="mt-3 flex items-center justify-between gap-3">
         <p className="text-[11.5px] text-muted">{t("library.focusFooter")}</p>
-        <Button variant="primary" disabled={send.isPending || (areas.length === 0 && picked.length === 0 && !note.trim())} onClick={() => send.mutate()}>
+        <Button variant="primary" disabled={send.isPending || (areas.length === 0 && chosen.length === 0 && !note.trim())} onClick={() => send.mutate()}>
           {send.isPending ? <Spinner className="size-3.5" /> : <GraduationCap />} {t("library.extract")}
         </Button>
       </div>

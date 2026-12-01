@@ -41,6 +41,8 @@ export interface ToolInfo {
   version: string | null;
   source: "override" | "path" | "known" | "registry" | null;
   required: boolean;
+  /** Sign-in state of tools that need an account (Claude Code, Codex); null for the others. */
+  login: "loggedIn" | "loggedOut" | "unknown" | null;
 }
 
 export interface JobInfo {

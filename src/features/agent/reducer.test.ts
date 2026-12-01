@@ -139,6 +139,38 @@ describe("agent reducer", () => {
     expect(usesShellLogic('echo "price \\$5"')).toBe(false);
   });
 
+  it("shows a turn Claude Code starts by itself as running until its result", () => {
+    // Recorded order: the turn ends while a render runs in the background; when the render
+    // finishes Claude Code reports it and starts a new turn without a user message.
+    let s = reduce(emptyThread(), { type: "clipwright_user", text: "Dựng video", images: [] });
+    s = reduce(s, { type: "assistant", message: { id: "a1", content: [{ type: "text", text: "Đang render nền." }] } });
+    s = reduce(s, { type: "result", subtype: "success", is_error: false, clipwright_cost_usd: 0.5 });
+    for (const idle of [
+      { type: "system", subtype: "task_summary", detail: null },
+      { type: "system", subtype: "task_updated", task_id: "b1", patch: { status: "completed" } },
+      { type: "system", subtype: "task_notification", task_id: "b1", status: "completed", summary: "Background command finished" },
+      { type: "system", subtype: "background_tasks_changed", tasks: [] },
+    ]) {
+      s = reduce(s, idle);
+      expect(s.running, idle.subtype).toBe(false);
+    }
+    const before = s;
+    s = reduce(s, { type: "clipwright_status", state: "running" });
+    expect(s.running).toBe(true);
+    expect(reduce(s, { type: "clipwright_status", state: "running" })).toBe(s);
+    s = reduce(s, { type: "system", subtype: "init", model: "claude-opus-5-5", session_id: "x" });
+    s = reduce(s, { type: "stream_event", event: { type: "message_start", message: { id: "a2" } } });
+    s = reduce(s, { type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+    s = reduce(s, { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Render xong" } } });
+    expect(s.running).toBe(true);
+    expect(assistant(s.items).at(-1)?.blocks[0]).toMatchObject({ text: "Render xong" });
+    s = reduce(s, { type: "assistant", message: { id: "a2", content: [{ type: "text", text: "Render xong, đã ghép âm thanh." }] } });
+    s = reduce(s, { type: "result", subtype: "success", is_error: false, clipwright_cost_usd: 0.1 });
+    expect(s.running).toBe(false);
+    expect(s.items.slice(before.items.length).map((i) => i.kind)).toEqual(["assistant", "result"]);
+    expect(s.items.at(-1)).toMatchObject({ kind: "result", ok: true, costUsd: 0.1 });
+  });
+
   it("ignores subagent traffic and reports abnormal exits", () => {
     let s = reduce(emptyThread(), { type: "assistant", parent_tool_use_id: "task1", message: { id: "sub", content: [{ type: "text", text: "inner" }] } });
     expect(s.items).toHaveLength(0);

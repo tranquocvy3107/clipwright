@@ -141,8 +141,35 @@ struct AgentProc {
     busy: AtomicBool,
     /// Set while a Stop request waits for the turn to end; marks that turn's `result`.
     interrupting: AtomicBool,
+    /// Set once Clipwright kills the process: output still in its pipe is not a new turn.
+    killed: AtomicBool,
     /// `total_cost_usd` of this process's previous `result` (Claude Code reports it cumulatively).
     last_total_cost: Mutex<f64>,
+}
+
+impl AgentProc {
+    fn new(pid: u32, stdin: Option<ChildStdin>) -> Self {
+        Self {
+            pid,
+            stdin: tokio::sync::Mutex::new(stdin),
+            busy: AtomicBool::new(false),
+            interrupting: AtomicBool::new(false),
+            killed: AtomicBool::new(false),
+            last_total_cost: Mutex::new(0.0),
+        }
+    }
+
+    fn kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        kill_tree(self.pid);
+    }
+
+    /// Marks a turn as running when Claude Code starts one by itself, for example when a
+    /// background task it launched (a long render) finishes after the previous `result`.
+    /// Returns true when the process was idle, so the UI must be told.
+    fn begin_turn(&self) -> bool {
+        !self.killed.load(Ordering::SeqCst) && !self.busy.swap(true, Ordering::SeqCst)
+    }
 }
 
 #[derive(Default)]
@@ -157,7 +184,7 @@ impl AgentManager {
 
     fn insert(&self, id: &str, proc: Arc<AgentProc>) {
         if let Some(old) = self.procs.lock().insert(id.to_string(), proc) {
-            kill_tree(old.pid);
+            old.kill();
         }
     }
 
@@ -170,14 +197,14 @@ impl AgentManager {
 
     pub fn kill(&self, id: &str) {
         if let Some(p) = self.procs.lock().remove(id) {
-            kill_tree(p.pid);
+            p.kill();
         }
     }
 
     pub fn kill_all(&self) {
         let procs: Vec<Arc<AgentProc>> = self.procs.lock().drain().map(|(_, p)| p).collect();
         for p in procs {
-            kill_tree(p.pid);
+            p.kill();
         }
     }
 
@@ -299,6 +326,11 @@ fn emit(app: &AppHandle, thread_id: &str, event: Value) {
     );
 }
 
+/// Tells the UI whether a thread's process is working on a turn (not stored in the transcript).
+fn status_event(running: bool) -> Value {
+    json!({ "type": "clipwright_status", "state": if running { "running" } else { "idle" } })
+}
+
 // ------------------------------------------------------------ process
 
 fn allow_rules(agent: &AgentSettings, tools: &[ToolInfo]) -> Vec<String> {
@@ -335,17 +367,12 @@ fn mcp_config(agent: &AgentSettings, tools: &[ToolInfo], root: &Path) -> Value {
         else {
             continue;
         };
+        // Every server runs headless on stdio, confined to the workspace. PhotoCraft has no
+        // `--headless` flag (headless is its default; `--bridge` selects the desktop app) and
+        // exits with "unexpected argument" when given one.
         let args: Vec<&str> = match id.as_str() {
-            "effectcraft" | "soundcraft" | "vectorcraft" => vec![
+            "effectcraft" | "soundcraft" | "photocraft" | "vectorcraft" => vec![
                 "mcp",
-                "--automation-read-root",
-                &r,
-                "--automation-write-root",
-                &r,
-            ],
-            "photocraft" => vec![
-                "mcp",
-                "--headless",
                 "--automation-read-root",
                 &r,
                 "--automation-write-root",
@@ -499,13 +526,7 @@ async fn spawn(
         .stderr
         .take()
         .ok_or_else(|| AppError::other("no stderr from Claude Code"))?;
-    let proc = Arc::new(AgentProc {
-        pid,
-        stdin: tokio::sync::Mutex::new(child.stdin.take()),
-        busy: AtomicBool::new(false),
-        interrupting: AtomicBool::new(false),
-        last_total_cost: Mutex::new(0.0),
-    });
+    let proc = Arc::new(AgentProc::new(pid, child.stdin.take()));
     state.agents.insert(&meta.id, proc.clone());
 
     let stderr_tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
@@ -620,19 +641,44 @@ fn settle_result(proc: &AgentProc, event: &mut Value) -> (f64, Option<String>) {
     (cost, error)
 }
 
+/// True for events Claude Code only sends while it works on a turn. Every turn opens with
+/// `system/init`, including one it starts by itself after a background task finishes; model
+/// output (`stream_event`, `assistant`) and tool results (`user`) follow. Bookkeeping such as
+/// `system/task_summary` (sent after every `result`), `task_updated`, `task_notification`,
+/// `background_tasks_changed`, `rate_limit_event` or a `control_response` also arrives between
+/// turns, so it must not mark the thread as running.
+fn is_turn_activity(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("stream_event" | "assistant" | "user") => true,
+        Some("system") => event.get("subtype").and_then(Value::as_str) == Some("init"),
+        _ => false,
+    }
+}
+
 fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, line: &str) {
+    for event in process_line(root, thread_id, proc, line) {
+        emit(app, thread_id, event);
+    }
+}
+
+/// Handles one stdout line of Claude Code: thread bookkeeping and storage. Returns the events
+/// for the UI, in order.
+fn process_line(root: &Path, thread_id: &str, proc: &AgentProc, line: &str) -> Vec<Value> {
     let line = line.trim();
     if line.is_empty() {
-        return;
+        return Vec::new();
     }
     let Ok(mut event) = serde_json::from_str::<Value>(line) else {
-        emit(
-            app,
-            thread_id,
+        return vec![
             json!({ "type": "clipwright_raw", "line": line.chars().take(2000).collect::<String>() }),
-        );
-        return;
+        ];
     };
+    let mut out = Vec::with_capacity(2);
+    // A turn Claude Code started by itself gets the same running state as one the user sent:
+    // running indicator, Stop, and a place in the status bar.
+    if is_turn_activity(&event) && proc.begin_turn() {
+        out.push(status_event(true));
+    }
     let kind = event
         .get("type")
         .and_then(Value::as_str)
@@ -672,7 +718,8 @@ fn handle_line(app: &AppHandle, root: &Path, thread_id: &str, proc: &AgentProc, 
     if kind != "stream_event" {
         append_event(root, thread_id, &compacted);
     }
-    emit(app, thread_id, compacted);
+    out.push(compacted);
+    out
 }
 
 // ---------------------------------------------------------------- commands
@@ -841,11 +888,7 @@ pub async fn agent_send(
     let message = json!({ "type": "user", "message": { "role": "user", "content": content }, "parent_tool_use_id": null });
 
     proc.busy.store(true, Ordering::SeqCst);
-    emit(
-        &app,
-        &thread_id,
-        json!({ "type": "clipwright_status", "state": "running" }),
-    );
+    emit(&app, &thread_id, status_event(true));
     if let Err(e) = write_line(&proc, &message).await {
         proc.busy.store(false, Ordering::SeqCst);
         state.agents.kill(&thread_id);
@@ -895,11 +938,7 @@ pub async fn agent_stop(
     };
     if !proc.busy.load(Ordering::SeqCst) {
         // Nothing is running; just let the UI leave its running state.
-        emit(
-            &app,
-            &thread_id,
-            json!({ "type": "clipwright_status", "state": "idle" }),
-        );
+        emit(&app, &thread_id, status_event(false));
         return Ok(());
     }
     proc.interrupting.store(true, Ordering::SeqCst);
@@ -914,6 +953,9 @@ pub async fn agent_stop(
         // The turn's `result` (marked `clipwright_interrupted`) already told the UI.
         return Ok(());
     }
+    // Marked killed before busy is cleared, so output still in the pipe cannot restart the
+    // running state (see `AgentProc::begin_turn`).
+    proc.killed.store(true, Ordering::SeqCst);
     proc.busy.store(false, Ordering::SeqCst);
     state.agents.kill(&thread_id);
     let event = json!({ "type": "clipwright_interrupted", "at": util::now_iso() });
@@ -989,6 +1031,65 @@ mod tests {
     }
 
     #[test]
+    fn every_craft_mcp_server_runs_headless_in_the_workspace() {
+        let ids = [
+            "effectcraft",
+            "soundcraft",
+            "photocraft",
+            "vectorcraft",
+            "texturecraft",
+            "materialcraft",
+        ];
+        let tools: Vec<ToolInfo> = ids
+            .iter()
+            .map(|id| ToolInfo {
+                id: id.to_string(),
+                name: id.to_string(),
+                group: "craft".into(),
+                bin: format!("{id}-cli"),
+                path: Some(format!("/opt/artcraft/{id}-cli")),
+                version: None,
+                source: Some("known".into()),
+                required: false,
+                login: None,
+            })
+            .collect();
+        let agent = AgentSettings {
+            craft_mcp: ids.iter().map(|id| id.to_string()).collect(),
+            ..Default::default()
+        };
+        let config = mcp_config(&agent, &tools, Path::new("/w"));
+        let servers = config["mcpServers"].as_object().unwrap();
+        assert_eq!(servers.len(), ids.len());
+        for (id, server) in servers {
+            let args: Vec<&str> = server["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            assert_eq!(args.first(), Some(&"mcp"), "{id}");
+            // PhotoCraft rejected `--headless` ("unexpected argument") and never connected.
+            assert!(!args.contains(&"--headless"), "{id}: {args:?}");
+            assert_eq!(
+                args.iter().filter(|a| **a == "/w").count(),
+                2,
+                "{id}: {args:?}"
+            );
+        }
+        assert_eq!(
+            servers["photocraft"]["args"],
+            json!([
+                "mcp",
+                "--automation-read-root",
+                "/w",
+                "--automation-write-root",
+                "/w"
+            ])
+        );
+    }
+
+    #[test]
     fn turn_cost_is_per_turn_not_cumulative() {
         // Second result of one process: totals are cumulative, the breakdown is per turn.
         let second = json!({
@@ -1006,13 +1107,107 @@ mod tests {
     }
 
     fn idle_proc() -> AgentProc {
-        AgentProc {
-            pid: 0,
-            stdin: tokio::sync::Mutex::new(None),
-            busy: AtomicBool::new(false),
-            interrupting: AtomicBool::new(false),
-            last_total_cost: Mutex::new(0.0),
+        AgentProc::new(0, None)
+    }
+
+    /// `type/subtype` (or `type/state`) of each event, for compact assertions.
+    fn kinds(events: &[Value]) -> Vec<String> {
+        events
+            .iter()
+            .map(|e| {
+                let kind = e["type"].as_str().unwrap_or("?");
+                match e
+                    .get("subtype")
+                    .or_else(|| e.get("state"))
+                    .and_then(Value::as_str)
+                {
+                    Some(sub) => format!("{kind}/{sub}"),
+                    None => kind.to_string(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_claude_code_starts_by_itself_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(threads_dir(root)).unwrap();
+        let proc = idle_proc();
+        let feed = |event: Value| kinds(&process_line(root, "t", &proc, &event.to_string()));
+
+        // The user's turn ends; Claude Code 2.1 keeps reporting background tasks while idle.
+        proc.busy.store(true, Ordering::SeqCst);
+        assert_eq!(
+            feed(json!({ "type": "result", "subtype": "success", "is_error": false })),
+            ["result/success"]
+        );
+        for idle in [
+            json!({ "type": "system", "subtype": "task_summary", "detail": null }),
+            json!({ "type": "system", "subtype": "task_updated", "task_id": "b1", "patch": { "status": "completed" } }),
+            json!({ "type": "system", "subtype": "task_notification", "task_id": "b1", "status": "completed", "summary": "Background command finished" }),
+            json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": [] }),
+            json!({ "type": "rate_limit_event", "rate_limit_info": {} }),
+            json!({ "type": "control_response", "response": { "subtype": "success" } }),
+        ] {
+            assert_eq!(feed(idle.clone()).len(), 1, "{idle}");
+            assert!(!proc.busy.load(Ordering::SeqCst), "{idle}");
         }
+
+        // The finished render wakes Claude Code up and it starts a turn without a user message.
+        assert_eq!(
+            feed(json!({ "type": "system", "subtype": "init", "session_id": "s" })),
+            ["clipwright_status/running", "system/init"]
+        );
+        assert!(proc.busy.load(Ordering::SeqCst));
+        assert_eq!(
+            feed(json!({ "type": "stream_event", "event": { "type": "message_start" } })),
+            ["stream_event"]
+        );
+        assert_eq!(
+            feed(json!({ "type": "assistant", "message": { "id": "m", "content": [] } })),
+            ["assistant"]
+        );
+        assert_eq!(
+            feed(json!({ "type": "result", "subtype": "success", "is_error": false })),
+            ["result/success"]
+        );
+        assert!(!proc.busy.load(Ordering::SeqCst));
+        assert_eq!(
+            feed(json!({ "type": "system", "subtype": "task_summary", "detail": null })),
+            ["system/task_summary"]
+        );
+        assert!(!proc.busy.load(Ordering::SeqCst));
+
+        // The status event is for the UI only, like the one `agent_send` emits.
+        let stored = std::fs::read_to_string(events_path(root, "t")).unwrap();
+        assert!(!stored.contains("clipwright_status"));
+        assert!(!stored.contains("stream_event"));
+        assert_eq!(stored.lines().count(), 11);
+    }
+
+    #[test]
+    fn model_output_while_idle_also_starts_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = idle_proc();
+        let line = json!({ "type": "stream_event", "event": { "type": "message_start" } });
+        let out = process_line(dir.path(), "t", &proc, &line.to_string());
+        assert_eq!(kinds(&out), ["clipwright_status/running", "stream_event"]);
+        assert!(proc.busy.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_killed_process_does_not_start_a_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc = idle_proc();
+        proc.killed.store(true, Ordering::SeqCst);
+        let line = json!({ "type": "assistant", "message": { "content": [] } });
+        let out = process_line(dir.path(), "t", &proc, &line.to_string());
+        assert_eq!(kinds(&out), ["assistant"]);
+        assert!(!proc.busy.load(Ordering::SeqCst));
+        let raw = process_line(dir.path(), "t", &proc, "Loading MCP servers…");
+        assert_eq!(kinds(&raw), ["clipwright_raw"]);
+        assert!(process_line(dir.path(), "t", &proc, "   ").is_empty());
     }
 
     #[test]

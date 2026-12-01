@@ -426,6 +426,21 @@ function ToolsSection({ settings }: { settings: Settings }) {
   );
 }
 
+const LOGIN_TONE = { loggedIn: "success", loggedOut: "danger", unknown: "neutral" } as const;
+
+/** Renders `backticked` parts of a translated hint as code (commands to type). */
+function CommandText({ text }: { text: string }) {
+  return text.split("`").map((part, i) =>
+    i % 2 ? (
+      <code key={i} className="rounded bg-surface-3 px-1 font-mono text-[11px] text-foreground">
+        {part}
+      </code>
+    ) : (
+      part
+    ),
+  );
+}
+
 function ToolRow({ tool, override, onOverride }: { tool: ToolInfo; override: string; onOverride: (v: string) => void }) {
   const { t } = useTranslation();
   const [editing, setEditing] = React.useState(false);
@@ -438,10 +453,16 @@ function ToolRow({ tool, override, onOverride }: { tool: ToolInfo; override: str
             {tool.name}
             {tool.required && <Badge>{t("settings.tools.required")}</Badge>}
             {tool.source === "override" && <Badge tone="info">{t("settings.tools.custom")}</Badge>}
+            {tool.path && tool.login && <Badge tone={LOGIN_TONE[tool.login]}>{t(`settings.tools.login.${tool.login}`)}</Badge>}
           </p>
           <p className="truncate text-[11.5px] text-faint" title={tool.path ?? undefined}>
             {tool.path ? `${tool.version ?? ""}${tool.version ? " · " : ""}${tool.path}` : t("settings.tools.notFound")}
           </p>
+          {tool.path && tool.login && tool.login !== "loggedIn" && (
+            <p className="mt-0.5 text-[11.5px] text-muted">
+              <CommandText text={t(`settings.tools.loginHint.${tool.id}`)} />
+            </p>
+          )}
         </div>
         <Button size="xs" variant="subtle" onClick={() => setEditing((v) => !v)}>
           {t("settings.tools.setPath")}

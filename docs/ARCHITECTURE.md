@@ -37,7 +37,7 @@ Nguyên tắc:
 | `workspace.rs` | Mở/tạo workspace, bung template (`templates/workspace`, nhúng bằng `include_dir`), cây thư mục, thao tác file |
 | `watcher.rs` | `notify` + debounce, phát `workspace://changed` (bỏ qua `.git`, cache, frames) |
 | `vcs.rs` | libgit2: status, commit theo đường dẫn, log theo file, diff, khôi phục, hoàn tác, tag |
-| `tools.rs` | Dò Claude Code, Codex, Gemini, FFmpeg, yt-dlp, whisper.cpp, Git, Bash, 8 CLI ArtCraft (PATH, vị trí quen thuộc, registry); tạo shim |
+| `tools.rs` | Dò Claude Code, Codex, Gemini, FFmpeg, yt-dlp, whisper.cpp, Git, Bash, 8 CLI ArtCraft (PATH, vị trí quen thuộc, registry); tạo shim; kiểm tra đăng nhập Claude Code (`claude auth status --json`) và Codex (`codex login status`), có giới hạn thời gian |
 | `media.rs` | ffprobe, trích khung hình (JPEG), tìm cảnh cắt (`select=gt(scene)`), loudness (`ebur128`), contact sheet (`image` + `ab_glyph`) |
 | `library.rs` | Nhập từ file/link, pipeline chuẩn bị (job có tiến độ), phụ đề → transcript, whisper.cpp |
 | `review.rs` | Ghi chú review lưu cạnh media: `<file>.review.json` |
@@ -80,6 +80,13 @@ claude -p --input-format stream-json --output-format stream-json --verbose --inc
 - Sự kiện stdout được rút gọn (chuỗi rất dài bị cắt), lưu vào JSONL (trừ `stream_event`) và phát lên UI
   qua `agent://event`. Cùng một reducer (`src/features/agent/reducer.ts`) dựng hội thoại khi chạy trực tiếp và
   khi mở lại lịch sử.
+- Trạng thái đang chạy: `agent_send` đặt busy và phát `clipwright_status: running`; `result` xoá busy. Claude Code
+  có thể tự bắt đầu lượt mới sau `result` (ví dụ khi tác vụ nền như render xong). Khi tiến trình đang rảnh mà nhận
+  sự kiện chỉ có trong một lượt (`system/init`, `stream_event`, `assistant`, `user`), backend cũng đặt busy và phát
+  `running`. Sự kiện ghi sổ giữa các lượt (`system/task_summary`, `task_notification`, `background_tasks_changed`…)
+  thì không.
+- MCP ArtCraft chạy headless qua stdio, giới hạn trong workspace (`--automation-read-root/--automation-write-root`,
+  hoặc `--read-root/--write-root` với TextureCraft, MaterialCraft). PhotoCraft không có cờ `--headless`.
 - Dừng: Unix gửi SIGINT tới process group (lượt hiện tại kết thúc, tiến trình còn sống); Windows kết thúc cây
   tiến trình, lượt sau dùng `--resume`.
 - Quyền: chế độ Tiêu chuẩn = `acceptEdits` + danh sách lệnh cho phép (ffmpeg, yt-dlp, codex, node, các CLI ArtCraft…)

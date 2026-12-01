@@ -191,7 +191,16 @@
       "pathPlaceholder": "Đường dẫn tới file chạy (để trống để tự tìm)",
       "whisper": "Chép lời thoại (whisper.cpp)",
       "whisperModel": "Model whisper (ggml)",
-      "whisperHint": "Cần whisper-cli trên máy và một model ggml (khuyên dùng large-v3-turbo) để chép lời thoại video mẫu."
+      "whisperHint": "Cần whisper-cli trên máy và một model ggml (khuyên dùng large-v3-turbo) để chép lời thoại video mẫu.",
+      "login": {
+        "loggedIn": "Đã đăng nhập",
+        "loggedOut": "Chưa đăng nhập",
+        "unknown": "Không rõ đăng nhập"
+      },
+      "loginHint": {
+        "claude": "Mở terminal, chạy `claude` rồi gõ `/login`, sau đó bấm Quét lại công cụ.",
+        "codex": "Mở terminal, chạy `codex login`, sau đó bấm Quét lại công cụ."
+      }
     },
     "about": {
       "tagline": "Studio sản xuất video ngắn cùng AI agent",
