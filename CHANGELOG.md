@@ -2,7 +2,9 @@
 
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/), phiên bản theo [SemVer](https://semver.org/).
 
-## [Chưa phát hành]
+## [0.1.2] - 2026-12-01
+
+Bản sửa lỗi sau các lần làm video thật đầu tiên.
 
 ### Thêm
 
@@ -12,6 +14,8 @@
 
 ### Sửa
 
+- **Nút "Phân tích bằng agent"** chỉ chờ hội thoại của chính video đó, không còn bị khoá khi agent của dự án khác
+  đang chạy.
 - **Lượt agent tự bắt đầu** (ví dụ khi bản render chạy nền xong sau khi lượt trước đã kết thúc) hiện đang chạy,
   có nút Dừng và được đếm trên thanh trạng thái.
 - **Chọn trọng tâm** ("Bạn muốn học gì từ video này?") không còn mất dấu chọn khi bấm nhanh hoặc khi chuyển tab
